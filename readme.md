@@ -8,15 +8,24 @@ NeMo (Network Monitor) is a tool that monitors a network and informs the adminis
 * Root privileges for some features. OS detection and UDP scanning are Nmap functions that require root permissions, and MAC addresses and vendors are only reported when running as root.
 
 ## Usage
-Run NeMo using Python 3.x: `python Nemo.py` (or `sudo python Nemo.py` for the features that need root). Upon starting NeMo, you have to choose which network to monitor. A list of available networks, as seen from your current interfaces, is presented for you to choose from.
+Run NeMo using Python 3.x: `python Nemo.py` (or `sudo python Nemo.py` for the features that need root). Upon starting NeMo, you have to choose which network to monitor. A list of available networks is presented for you to choose from:
 
-Menus are traversed with the UP/DOWN arrows and an option is selected with ENTER. While a scan is running:
+* the networks of your interfaces (`ip addr`)
+* the networks that your machine has routes to, in any routing table (`ip route show table all`). These can be reached even though they are not on any interface. For example, a Tailscale interface only has an address like `100.64.0.25/32`, but its routing table (table 52) has routes to the subnets it gives access to, such as `10.11.12.0/24`. Routes to single hosts that are close to each other (e.g. the Tailscale peers) are shown as one network, the smallest one that contains them all.
+
+Each entry shows how the network is reached (interface, or route with its device, gateway and table) and its number of addresses. Long lists scroll with the arrows.
+
+The screen has a top bar (where you are, the network, whether NeMo runs as root or as a normal user, and the time) and a bottom bar with the keys of the current screen. Menus show a description of the selected entry next to the list.
 
 | Key | Action |
 |---|---|
-| `q` | Stop the scan and go back to the menu |
-| `l` | Next page of results |
-| `k` | Previous page of results |
+| `↑` / `↓` (or `k` / `j`) | Move in menus and lists, scroll results |
+| `PgUp` / `PgDn`, `Home` / `End` | Scroll by a page, go to the start / end |
+| `ENTER` | Select |
+| `q` / `ESC` | Stop the running scan and go back |
+| `/` | Filter a list of hosts or networks |
+
+While nmap is running, its progress is shown next to the text that says what is being done (e.g. `Searching for hosts on 192.168.1.0/24`), and on the card of the host being scanned in the monitors: a progress bar for the whole scan, the estimated time left (ETA), the current nmap phase and the time elapsed. The phase and elapsed time are left out when the line is too narrow. The estimate is based on the progress that nmap reports, which is rough for some phases (e.g. while waiting for timeouts), so it improves as the scan goes on. In `--informer` mode the progress is written to stderr, and only when it is a terminal, so the results on stdout stay clean.
 
 ![Nemo1](https://github.com/soilah/nemo/assets/37487882/2fa1ecf9-4d36-44b8-948d-0e5e450c83d7)
 
@@ -31,9 +40,18 @@ Then there are 3 distinct options: Simple Network Scan, Network Port Scan, Speci
 ### Simple Network Scan
 ![informer_results](https://github.com/soilah/nemo/assets/37487882/de280ac3-bfe6-4f5e-88be-8bd069fd283a)
 
-Informer also shows when hosts are connected or disconnected.
+The monitors use the whole screen: a row of tiles with the totals, a status strip with the progress of the current scan (or a countdown to the next one), a grid of host cards and a log of the latest events (hosts that joined or left, ports that opened or closed). Hosts that changed are highlighted on their card.
 ![informer_disc_con](https://github.com/soilah/nemo/assets/37487882/28e32cc0-e11d-40a1-a24e-c9b56221ad8f)
 ![informer_disc](https://github.com/soilah/nemo/assets/37487882/8d0d0e5d-8be9-446b-94eb-eb7ebda9e44b)
+
+Keys of the monitors:
+
+| Key | Action |
+|---|---|
+| `r` | Scan now, without waiting for the scan period |
+| `e` | Show more or fewer events |
+| `↑` / `↓`, `PgUp` / `PgDn` | Scroll the grid of hosts |
+| `q` | Stop the monitor and go back |
 
 ### Network Port Scan
 ![nemo_ports](https://github.com/soilah/nemo/assets/37487882/970e371c-5d58-4bfe-bac6-0ed4e21ee7e8)
@@ -52,7 +70,7 @@ Example output for Host's online status:
 Example output for Host's port monitoring:
 ![host ports ](https://github.com/soilah/nemo/assets/37487882/22bbee3e-98d6-4337-84d0-3b7d0de24009)
 
-The banner says ANALYZER because both are functions of the Analyzer feature which will be discussed below.
+The status monitor checks the host every second and shows since when it is online or offline, its availability, and a heartbeat with one mark per check. The port monitor shows the ports of the host and the changes since the previous scan.
 
 ## Analyzer
 The second mode of NeMo is the Analyzer mode. It scans the network once, lets you choose one of the hosts that were found and then runs one of the following actions on it:
@@ -65,27 +83,30 @@ The second mode of NeMo is the Analyzer mode. It scans the network once, lets yo
 | OS Detection/Service Scan | Both OS detection and service port scan | Yes |
 | UDP Scan | Open UDP ports (`nmap -sU`) | Yes |
 
-Keys available when the results are shown:
+The results show the ports (with their service and, for version scans, the software version) and the operating system, and next to them the details of the host and of the scan, including the ports that changed since the previous scan of the host. Keys available when the results are shown:
 
 | Key | Action |
 |---|---|
-| `n` | Switch between the result windows |
-| `w` / `s` | Scroll the current window up / down |
-| `x` | Select a port of the ports window (work in progress) |
+| `TAB` / `n` | Switch between the ports and the OS panel (OS Detection/Service Scan) |
+| `↑` / `↓` | Scroll the current panel |
 | `r` | Run the same scan again |
 | `q` | Go back to the menu |
 
+Pressing `q` while a scan is running (including the host search) stops it and goes back to the previous menu.
+
 ## Options
-The Options entry of the main menu changes the settings of the current session. Select a setting with ENTER, type the new value and press ENTER again. Press `q` to go back.
+The Options entry of the main menu changes the settings of the current session. Move with `↑` / `↓`; settings with a fixed set of values change with `←` / `→`, the others are edited with `ENTER` (type the value, `ENTER` saves, `ESC` cancels). Invalid values are refused with a message. The monitors use the new settings from their next scan.
 
 | Setting | Values | Default |
 |---|---|---|
-| `network` / `netmask` | The network to scan | The network chosen at startup |
-| `scan_type` | `1` simple port discovery, `2` version scan | `1` |
-| `scan_period` | Seconds between two scans | `30` |
-| `port_stress` | `1` normal (1000 ports), `2` fast, `3` full (all 65535 ports, slow) | `1` |
-| `ports_to_scan` | Specific ports, e.g. `22,80,8000-8100`. Overrides `port_stress` | None |
-| `send_mail` | `True` / `False` | `True` |
+| Network | The network to scan, e.g. `192.168.1.0/24` | The network chosen at startup |
+| Port scan type | `simple` port discovery, `version` scan | `simple` |
+| Ports to scan | `normal` (1000 ports), `fast` (100 ports), `full` (all 65535 ports, slow) | `normal` |
+| Specific ports | e.g. `22,80,8000-8100`. Overrides Ports to scan | None |
+| Scan period | Seconds between two scans of the monitors | `30` |
+| Mail alerts | `on` / `off` | `on` |
+
+The network can also be changed from the main menu (Change Network), which shows the list of networks of the start again.
 
 ## Command line options
 The scan settings can also be given as arguments:
@@ -135,7 +156,7 @@ def SendMail(subject, message):
         server.send_message(mail)
 ```
 
-If `SendMail.py` does not exist, NeMo works normally but no mails are sent. Mails can also be turned off with the `send_mail` setting. Hosts that connect or disconnect are shown on the screen but are not sent by mail for now.
+If `SendMail.py` does not exist, NeMo works normally but no mails are sent. Mails can also be turned off with the Mail alerts option. Hosts that connect or disconnect are shown on the screen but are not sent by mail for now.
 
 ## Saved data
 The ports found on each host are saved in `Networks/tcp/` and `Networks/udp/` (one JSON file per host), inside the directory NeMo is started from. This is what each new scan is compared with, in order to find which ports opened or closed. Run NeMo from the same directory each time to keep that history, or delete the `Networks` folder to start from scratch.

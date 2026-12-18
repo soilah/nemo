@@ -31,15 +31,32 @@ class ProMan:
     #### Runs a command and returns its output when it finishes.
     #### If the process gets killed (see KillProcesses), the output is whatever
     #### was written until then (possibly truncated or empty).
-    def RunProcessWait(self,command,shell=False):
+    #### If line_callback is given, it is called with every line of the output
+    #### as soon as the process writes it (used to show the progress of a scan).
+    def RunProcessWait(self,command,shell=False,line_callback=None):
         proc = subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,shell=shell)
         self.running_process = proc
         with self.process_lock:
             self.process_list.append(proc)
         try:
-            #### communicate() reads the output while waiting, so a big output
-            #### can not fill the pipe and block the child process
-            res = proc.communicate()[0].decode("utf-8",errors="replace") #command output
+            if line_callback is None:
+                #### communicate() reads the output while waiting, so a big output
+                #### can not fill the pipe and block the child process
+                res = proc.communicate()[0].decode("utf-8",errors="replace") #command output
+            else:
+                #### the output is read line by line, which also keeps the pipe from filling up.
+                #### Killing the process closes the pipe, so the loop ends.
+                lines = []
+                for raw_line in iter(proc.stdout.readline, b""):
+                    line = raw_line.decode("utf-8",errors="replace")
+                    lines.append(line)
+                    try:
+                        line_callback(line)
+                    except Exception:
+                        #### a display problem must not break the scan
+                        pass
+                proc.wait()
+                res = ''.join(lines)
         finally:
             with self.process_lock:
                 if proc in self.process_list:

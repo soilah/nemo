@@ -1,24 +1,26 @@
+## NeMo (Network Monitor): monitors a network with nmap.
+##
+## This file holds the settings of a session (Nemo), the state of the network (NetworkStatus),
+## the command line arguments and the start of the program. The curses interface is in
+## Ui.py / Views.py (with the flows of informer.py and analyzer.py), the scans in Engine.py.
+
 import os
 import re
-from threading import Event, Lock
-import sched, time
-import socket
-# from menu_launcher import *
 import sys
-from Pricli import Pricli, InfoWindow, ControlPanel, Settings, Option
+import sched
+import time
+import curses
+import shutil
+import argparse
+import ipaddress
+from threading import Event, Lock
+
 from ProMan import ProMan
 from NetworkScanner import NetworkScanner
-import ipaddress 
-import argparse
-# from informer import Informer 
-import informer
-# from analyzer import Analyzer
-import analyzer
-
 from Host import *
-
-# main_lock = Lock()
-# thread_lock = Lock()
+import Engine
+import LocalNetworks
+import Progress
 
 
 class Nemo:
@@ -75,7 +77,8 @@ class Nemo:
 
         self.mode = mode
         self.network_status = None
-        self.pricli = None
+        #### state of the running nmap scan (Progress.ScanProgress.Snapshot), shown by the screens
+        self.progress_state = None
         self.network_scanner = None
         self.proman = None
 
@@ -150,6 +153,14 @@ class Nemo:
     
     def SetSetting(self,key,value):
         value = self.NormalizeSetting(key,value)
+        if key == 'network' and value is not None and value != self.network:
+            #### the netmask comes with the network (none for a single host)
+            self.netmask = value.split('/')[1] if '/' in value else None
+            self.settings_bindings['netmask'] = self.netmask
+            #### the hosts found belong to the previous network
+            if self.network_status is not None:
+                self.network_status.Clear()
+                self.network_status.network = value
         setattr(self,key,value)
         self.settings_bindings[key] = value
         self.UpdateNmapOptions()
@@ -174,95 +185,11 @@ class Nemo:
     def SetProMan(self,proman):
         self.proman = proman
     
-    def SetPricli(self,pricli):
-        self.pricli = pricli
-    
     def SetScanType(self,scan_type):
         self.scan_type = scan_type
 
     def AddSettings(self,settings):
         self.settings = settings
-
-class Theme:
-    def __init__(self,pricli):
-        self.pricli = pricli
-        self.top_wall_style = '='
-        self.left_wall_style = '|'
-        self.right_wall_style = '|'
-        self.bottom_wall_style = '='
-
-        self.top_wall_width = 1
-        self.left_wall_width = 1
-        self.right_wall_width = 1
-        self.bottom_wall_width = 1
-
-        self.left_space_start_pos = 1
-        self.top_space_start_pos = 1
-
-        self.width = self.pricli.screen_cols
-        self.height = self.pricli.screen_rows
-
-        ### colors
-        self.top_wall_color = self.pricli.normal_color
-        self.right_wall_color = self.pricli.normal_color
-        self.left_wall_color = self.pricli.normal_color
-        self.bottom_wall_color = self.pricli.normal_color
-
-
-    def InitPricli(self):
-        self.pricli.ChangePos(self.left_space_start_pos)
-        self.pricli.ChangeCur(self.top_space_start_pos)
-        self.pricli.ChangeTop(self.top_space_start_pos)
-    
-
-    def CreateWalls(self):
-        self.pricli.Printlnr(self.top_wall_style*self.width,self.top_wall_color)
-        for row in range(self.height):
-            self.pricli.Printlnr(self.left_wall_style,self.left_wall_color)
-        self.pricli.ChangePos(self.width)
-        for row in range(self.height):
-            self.pricli.Printlnr(self.right_wall_style,self.right_wall_color)
-        self.pricli.ChangeCur(self.height-1)
-        self.pricli.ChangePos(2)
-        self.pricli.Printlnr(self.bottom_wall_style*(self.width-2),self.bottom_wall_color)
-        self.top_space_start_pos += self.top_wall_width
-        self.left_space_start_pos += self.left_wall_width
-        time.sleep(2)
-        self.InitPricli()
-        
-        
-        
-        
-
-class InputHandler:
-    def __init__(self,pricli,key_bindings=None):
-        self.pricli = pricli
-        if key_bindings is None:
-            self.key_bindings = dict()
-            self.key_bindings['q'] = 'Quit'
-            self.key_bindings['l'] = 'Next Page'
-            self.key_bindings['k'] = 'Prev page'
-            
-        else:
-             self.key_bindings=key_bindings
-        self.input = None
-    
-    def Listen(self):
-        self.input = self.pricli.Input()
-
-
-
-def parse_arguments():
-    if len(sys.argv) == 1:
-        print("Using default port 1997...")
-        return '1997'
-    else:
-        port = sys.argv[1]
-        if port.isnumeric():
-            return port
-        else:
-            print("Invalid port number. BB.")
-            sys.exit()
 
 #### Main Class of the program that holds info about all hosts in
 #### the network, their ports, their hostname etc...
@@ -331,383 +258,6 @@ class NetworkStatus(object):
             host.LoadJsonData()
 
 
-#### Used in place of pricli when there is no curses screen (--informer switch),
-#### so that every color requested is just 0.
-class NoColors:
-    def __getattr__(self,name):
-        return 0
-
-
-def Exit(pricli):
-    pricli.End()
-
-
-def print_simple_scan_header(pricli,art_width,network_status,biggest_mac_type):
-    pricli.UpdatePage(['='*int((art_width - 6)/2)+" SCAN "+'='*int((art_width - 5)/2)],[pricli.RED])
-    pricli.UpdatePage(["Found ", str(network_status.numHosts)," total hosts"],[pricli.WHITE, pricli.YELLOW, pricli.YELLOW])
-    pricli.UpdatePage(['='*int((art_width - 6)/2)+" SCAN "+'='*int((art_width - 5)/2)],[pricli.RED])
-
-    number_of_spaces = int(pricli.screen_cols/10)
-    
-
-    pricli.UpdatePage(['IP'+' '*number_of_spaces+'MAC'+' '*number_of_spaces+'TYPE'+' '*(biggest_mac_type-1)+'HOSTNAME'])
-    pricli.UpdatePage(['\n'])
-
-
-def simple_scan(nemo):
-    x = nemo.proman.StartThread(SimpleScan,(nemo,))
-    return x
-
-def SimpleScan(nemo):
-    network_status = nemo.network_status
-    # network_status.network = nemo.network
-    pricli = nemo.pricli
-    network_scanner = nemo.network_scanner
-    # global network_status
-    if network_status.stopped.is_set():
-        pricli.Clear()
-        return
-    while(1):
-        if network_status.stopped.is_set():
-            pricli.Clear()
-            return
-
-        network_scanner.NetworkDiscovery(nemo.network)
-        network_status.Update()
-        if network_status.stopped.is_set():
-            pricli.Clear()
-            return
-
-        pricli.Clear()
-        pricli.Init()
-        pricli.Refresh()
-        
-        if network_status.stopped.is_set():
-            pricli.Clear()
-            return
-
-        art_width = int(pricli.screen_cols/3)
-        # pricli.UpdatePage(['='*int((art_width - 6)/2)+" SCAN "+'='*int((art_width - 5)/2)],[pricli.RED])
-        # pricli.UpdatePage(["Found ", str(network_status.numHosts)," total hosts"],[pricli.WHITE, pricli.YELLOW, pricli.YELLOW])
-        # pricli.UpdatePage(['='*int((art_width - 6)/2)+" SCAN "+'='*int((art_width - 5)/2)],[pricli.RED])
-
-        
-        # pricli.UpdatePage(['IP'+' '*number_of_spaces+'MAC'+' '*number_of_spaces+'TYPE'+' '*biggest_mac_type+'HOSTNAME'])
-        # pricli.UpdatePage(['\n'])
-
-
-        biggest_mac_type = 0
-        for host in network_status.hosts:
-            if len(host.mac_type) > biggest_mac_type:
-                biggest_mac_type = len(host.mac_type)
-
-        number_of_spaces = int(pricli.screen_cols/10)
-        print_simple_scan_header(pricli,art_width,network_status,biggest_mac_type)
-
-        for host in network_status.hosts:
-            ScanText = host.ip + '\t' + host.hostname
-            if not pricli.AssessText(ScanText):
-                pricli.CreateNewPage()
-                print_simple_scan_header(pricli,art_width,network_status,biggest_mac_type)
-
-                # if pricli.current_page.current_line + 1 > pricli.screen_rows:
-                    # pricli.CreateNewPage()
-            pricli.UpdatePage([host.ip,' '*(number_of_spaces-len(host.ip)+2),host.mac,' '*(number_of_spaces-len(host.mac)+3),host.mac_type, ' '*(biggest_mac_type-len(host.mac_type)+3),host.hostname],[pricli.BLUE,pricli.WHITE,pricli.YELLOW,pricli.WHITE,pricli.CYAN,pricli.WHITE,pricli.RED])
-
-        if len(network_status.new_hosts):
-            pricli.UpdatePage(['\n'])
-            pricli.UpdatePage(['='*int((art_width - 10)/2)+" New hosts "+'='*int((art_width - 11)/2)],[pricli.MAGENTA])
-            for host in network_status.new_hosts:
-                if nemo.send_mail:
-                    host.NotifyUp()
-
-                if not pricli.AssessText(host.ip + '\t' + host.hostname):
-                    pricli.CreateNewPage()
-                    print_simple_scan_header(pricli,art_width,network_status,biggest_mac_type)
-                pricli.UpdatePage([host.ip,' '*(number_of_spaces-len(host.ip)+2),host.mac,' '*(number_of_spaces-len(host.mac)+3),host.mac_type,' '*(biggest_mac_type-len(host.mac_type)+3),host.hostname],[pricli.BLUE,pricli.WHITE,pricli.YELLOW,pricli.WHITE,pricli.CYAN,pricli.WHITE,pricli.RED])
-
-        if len(network_status.disconnected):
-            pricli.UpdatePage(['\n'])
-            pricli.UpdatePage(['='*int((art_width - 20)/2)+" Disconnected hosts "+'='*int((art_width - 20)/2)],[pricli.GREEN])
-            for host in network_status.disconnected:
-                if nemo.send_mail:
-                    host.NotifyDown()
-
-                if not pricli.AssessText(host.ip + '\t' + host.hostname):
-                    pricli.CreateNewPage()
-                    print_simple_scan_header(pricli,art_width,network_status,biggest_mac_type)
-                pricli.UpdatePage([host.ip,' '*(number_of_spaces-len(host.ip)+2),host.mac,' '*(number_of_spaces-len(host.mac)+3),host.mac_type,' '*(biggest_mac_type-len(host.mac_type)+3),host.hostname],[pricli.BLUE,pricli.WHITE,pricli.YELLOW,pricli.WHITE,pricli.CYAN,pricli.WHITE,pricli.RED])
-
-        pricli.RefreshPage()
-        counter = int(nemo.scan_period)
-        while counter > 0:
-            time.sleep(0.1)
-            if nemo.network_status.stopped.is_set():
-                return
-            counter -= 0.1
-        pricli.ClearPages()
-
-def port_scan(nemo):
-    x = nemo.proman.StartThread(PortScan,(nemo,))
-    return x
-
-def PortScan(nemo):
-    pricli = nemo.pricli
-    network_status = nemo.network_status
-    network_scanner = nemo.network_scanner
-    fancy = nemo.fancy
-    #### without curses there are no colors
-    palette = pricli if fancy else NoColors()
-    stopped = False
-    while True:
-
-        if stopped:
-            break
-
-        network_scanner.NetworkDiscovery(nemo.network)
-        network_status.Update()
-
-        if fancy:
-            pricli.Clear()
-            pricli.Init()
-            pricli.Refresh()
-
-        for host in network_status.hosts:
-            if network_status.stopped.is_set():
-                stopped = True
-                break
-            lines = []
-            colors = []
-            if network_scanner.IsHostUp(host.ip):
-                if host.hostname != '':
-                    lines,colors = PortScanResults(host.ip,nemo,proto=1,colr=[[palette.normal_color,palette.RED,palette.normal_color,palette.BLUE,palette.normal_color]]) 
-                else:
-                    lines,colors = PortScanResults(host.ip,nemo,proto=1,colr=[[palette.normal_color,palette.RED]]) 
-            else:
-                continue
-
-            if network_status.stopped.is_set():
-                stopped = True
-                break
-
-            if host.hostname != '':
-                lines.insert(0,["PORT INFO FOR ",host.ip,' (',host.hostname,')'])
-            else:
-                lines.insert(0,["PORT INFO FOR ",host.ip])
-
-            if fancy:
-                if len(lines) + pricli.current_page.current_line > pricli.screen_rows:
-                    pricli.CreateNewPage()
-
-                for line_index in range(len(lines)):
-                    pricli.UpdatePage(lines[line_index],colors[line_index])
-                pricli.RefreshPage()
-            else:
-                for line in lines:
-                    print(''.join(line),flush=True)
-                print('',flush=True)
-
-        if stopped:
-            break
-
-        counter = int(nemo.scan_period)
-        while counter > 0:
-            time.sleep(0.1)
-            counter -= 0.1
-            if nemo.network_status.stopped.is_set():
-                return
-
-        if fancy:
-            pricli.ClearPages()
-
-#### proto=1 for tcp and 2 for udp ####
-def PortScanResults(host_ip,nemo,proto=1,colr=None):
-    host = nemo.network_status.GetHostByIp(host_ip)
-    #### without curses (--informer switch) there are no colors
-    pricli = nemo.pricli if nemo.pricli is not None else NoColors()
-
-    lines = []
-    colors = []
-    if colr is None:
-        colors = [[pricli.RED]]
-    else:
-        colors = colr
-
-    #### host disappeared from the network since it was selected
-    if host is None:
-        lines.append(['Host is not in the network any more'])
-        colors.append([pricli.RED])
-        return lines,colors
-
-    # udp
-    if proto == 2:
-        ports,protocol = nemo.network_scanner.UdpScan(host_ip,scan_type=0) # scan_type = 0 for udp
-    # tcp
-    else:
-        ports,protocol = nemo.network_scanner.ServiceScan(host_ip,scan_type=nemo.scan_type)
-
-    #### scan was stopped or failed. Do not touch the saved state of the host,
-    #### otherwise all its ports would be reported as closed.
-    if ports is None:
-        lines.append(['Scan did not finish'])
-        colors.append([pricli.RED])
-        return lines,colors
-
-    host.ports = ports
-    if protocol == 'tcp':
-        host.ports_tcp = host.ports
-    if protocol == 'udp':
-        host.ports_udp = host.ports
-        
-    host.CheckChanges(nemo.send_mail,protocol)
-    host.SaveJson(protocol)
-
-    # lines.append(['Ports: '])
-    # colors.append([pricli.GREEN])
-    if len(host.ports) < 1:
-        lines.append(['No scanned ports open'])
-        colors.append([pricli.RED])
-    for port in host.ports:
-        lines.append([port.num+'/'+protocol])
-        colors.append([pricli.YELLOW])
-        if protocol == 'udp' or nemo.scan_type == 1:
-            lines.append(['Service: ',port.service])
-            colors.append([pricli.CYAN,pricli.RED])
-        else:
-            lines.append(['Service: ',port.service, '  ', port.version])
-            colors.append([pricli.CYAN,pricli.RED,pricli.normal_color,pricli.MAGENTA])
-    
-    return lines,colors
-        
-
-def OsDetectionResults(host_ip,nemo):
-    pricli = nemo.pricli 
-
-    #### check once again if host is up and try until it is or until 3 tries have been passed ####
-    tries = 3
-    while tries > 0:
-        if nemo.network_scanner.IsHostUp(host_ip):
-            break
-        tries -= 1
-        if nemo.network_status.stopped.is_set():
-            break
-        time.sleep(1)
-
-    os = nemo.network_scanner.OsScan(host_ip)
-    lines = []
-    colors = []
-    colors.append([pricli.RED])
-
-    if os is None:
-        lines.append(['Could not determine OS.', 'Maybe that host is on another network?'])
-        colors.append([pricli.RED,pricli.YELLOW])
-    else:
-        lines.append(['Mac Address: ',os[0]])
-        colors.append([pricli.normal_color,pricli.YELLOW])
-
-        titles = ['Device type','Running','OS Details']
-        if len(os) > 1:
-            for indx in range(1,len(os)):
-                if len(os[indx]) >= pricli.screen_cols:
-                    os[indx] = os[indx][0:pricli.screen_cols-50] 
-                lines.append([titles[indx-1]+": ",os[indx]])
-                colors.append([pricli.normal_color,pricli.YELLOW])
-
-            # lines.append(['Device Type: ',os[1]])
-            # colors.append([pricli.normal_color,pricli.YELLOW])
-            # lines.append(['Running: ',os[2]])
-            # colors.append([pricli.normal_color,pricli.YELLOW])
-            # lines.append(['OS CPE: ',os[3]])
-            # colors.append([pricli.normal_color,pricli.YELLOW])
-            # lines.append(['OS Details: ',os[3]])
-            # colors.append([pricli.normal_color,pricli.YELLOW])
-        else:
-            lines.append(['OS: ','Unknown'])
-            colors.append([pricli.normal_color,pricli.YELLOW])
-    return lines,colors
-
-   
-
-def host_monitor_status(nemo,ip,name):
-    nemo.proman.StartThread(informer.HostMonitorStatus,(nemo,ip,name,))
-
-def host_monitor_ports(nemo,ip,name):
-    nemo.proman.StartThread(informer.HostMonitorPorts, (nemo,ip,name,))
-
-
-
-def MainMenu(nemo):
-    # global network_status
-    pricli = nemo.pricli
-    network_status = nemo.network_status
-    proman = nemo.proman
-    # is_in_another_menu = False ### becomes true if user selects one of the options and false if user is in current menu
-    while True:
-        # if is_in_another_menu:
-        #     time.sleep(2)
-        #     continue
-        # nemo.main_lock.acquire()
-        actions = ["Informer","Analyzer","Options","Exit"] 
-        choice = pricli.menu.Menu("Select an action...",actions)
-        network_status.stopped.clear()
-
-        if choice == 1:
-            # pricli.ChangeWindow(reset=True)
-            informer.Informer(nemo)
-            continue
-            # is_in_another_menu = True
-            
-        elif choice == 2:
-            analyzer.Analyzer(nemo)
-            # pricli.lock.acquire()
-            # is_in_another_menu = True
-            continue
-            # time.sleep(1)
-
-        elif choice == 3:
-            settings_choice = 0
-            while True:
-                settings_choice = nemo.settings.Draw()
-                if settings_choice == -1: #### Exit chosen
-                    break
-                settings = nemo.settings.DrawOption(settings_choice-1)
-                nemo.SetSettings(settings)
-                continue
-            continue
-            
-
-        elif choice == len(actions):
-            Exit(pricli)
-            break
-
-        key = ''
-        while key != ord('q'):
-            # if is_in_another_menu:
-                # pricli.lock.acquire()
-                # lock.acquire()
-            key = pricli.Input()
-            if key == ord("l"):
-                if len(pricli.pages) > 1:
-                    pricli.GoToNextPage()
-            elif key == ord("k"):
-                pricli.GoToPreviousPage()
-        # is_in_another_menu = False
-
-        pricli.ClearPages()
-        network_status.stopped.set() 
-        proman.KillProcesses()
-        proman.JoinThreads()
-        network_status.stopped.clear()
-        pricli.ChangeWindow(reset=True)
-
-def getNetInfo(pricli,proman):
-    cmd = r"ip addr | grep inet | awk '{print $2}' | grep -v 127.0.0.1 | grep -E -i '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\/[0-9]{1,3}$'"
-    ## The above command, prints all the networks that each interface is connected to, except the localhost net.
-    res = proman.RunProcess(cmd,shell=True).split('\n')[:-1]
-    res.append("Exit")
-    choice = pricli.menu.Menu("Choose a network to scan...",res)
-    return res[choice-1]
-
 def ParseArguments():
     parser = argparse.ArgumentParser(prog='net_status',description='A network monitor/analyzer')
     mode_group = parser.add_mutually_exclusive_group()
@@ -758,79 +308,190 @@ def ParseArguments():
         port_list = []
         for port_arg in args.ports:
             port_list += [p for p in port_arg.split(',') if p != '']
-        for port in port_list:
-            valid = re.fullmatch(r'(\d{1,5})(-(\d{1,5}))?',port)
-            if valid is not None:
-                first = int(valid.group(1))
-                last = int(valid.group(3)) if valid.group(3) is not None else first
-                valid = 1 <= first <= last <= 65535
-            if not valid:
-                parser.error('invalid port or port range: '+port)
+        error = PortsError(','.join(port_list))
+        if error:
+            parser.error(error)
         ports = ','.join(port_list)
 
     return mode,args.network,scan_type,scan_period,port_stress,ports
 
-def CreateSettings(nemo,pricli):
-    settings = Settings(pricli,nemo)
-    network_settings = Option(pricli=pricli,title='Network')
-    network_settings.AddParameter('network',nemo.network)
-    network_settings.AddParameter('netmask',nemo.netmask)
-    settings.AddOption(network_settings)
-    scan_settings = Option(pricli=pricli,title='Scan settings')
-    scan_settings.AddParameter('scan_type',nemo.scan_type)
-    scan_settings.AddParameter('scan_period',nemo.scan_period)
-    scan_settings.AddParameter('port_stress',nemo.port_stress)
-    scan_settings.AddParameter('ports_to_scan',nemo.ports_to_scan)
-    settings.AddOption(scan_settings)
-    settings.AddOption(Option(pricli=pricli,title='Port settings'))
-    informer_settings = Option(pricli=pricli,title='Informer settings')
-    informer_settings.AddParameter('send_mail',nemo.send_mail)
-    settings.AddOption(informer_settings)
-    settings.AddOption(Option(pricli=pricli,title='Theme'))
-    settings.AddOption(Option(pricli=pricli,title='Exit'))
+#### Returns an error text if text is not a valid list of ports and port ranges (22,80,8000-8100)
+def PortsError(text):
+    for port in [p.strip() for p in str(text).split(',') if p.strip() != '']:
+        valid = re.fullmatch(r'(\d{1,5})(-(\d{1,5}))?',port)
+        if valid is not None:
+            first = int(valid.group(1))
+            last = int(valid.group(3)) if valid.group(3) is not None else first
+            valid = 1 <= first <= last <= 65535
+        if not valid:
+            return 'invalid port or port range: '+port
+    return None
 
-    return settings
 
-    # settings.Draw()
+#### Checks a value typed in the settings screen. Returns an error text or None.
+def ValidateSetting(key,value):
+    text = str(value).strip()
+    if key == 'network':
+        try:
+            ipaddress.ip_network(text,strict=False)
+        except ValueError:
+            return 'Not a valid network or address (e.g. 192.168.1.0/24)'
+    elif key == 'scan_period':
+        if not text.isdigit() or int(text) < 1:
+            return 'The scan period is a number of seconds (1 or more)'
+    elif key == 'ports_to_scan':
+        error = PortsError(text)
+        if error:
+            return error.capitalize() + ' (e.g. 22,80,8000-8100)'
+    return None
+
+
+########## Without curses (--informer switch) ##########
+
+#### Shows the progress of the running scan on one line of stderr (only if it is a terminal),
+#### so that it does not get mixed with the results on stdout
+def ShowCliProgress(state):
+    if not sys.stderr.isatty():
+        return
+    if state is None:
+        sys.stderr.write('\r\x1b[K')
+    else:
+        width = shutil.get_terminal_size().columns - 1
+        sys.stderr.write('\r' + Progress.RenderAnsi(Progress.Render(state,width,with_label=True)) + '\x1b[K')
+    sys.stderr.flush()
+
+
+def PrintPortResult(result):
+    print('PORT INFO FOR ' + result.ip + (' (' + result.hostname + ')' if result.hostname else ''),flush=True)
+    if result.ports is None:
+        print(result.error or 'Scan did not finish',flush=True)
+    elif not result.ports:
+        print('No scanned ports open',flush=True)
+    opened = set(p.num for p in result.opened)
+    for port in result.ports or []:
+        print(('+ ' if port.num in opened else '') + port.num + '/' + result.protocol,flush=True)
+        line = 'Service: ' + (port.service or '')
+        if result.version_scan and port.version:
+            line += '  ' + port.version
+        print(line,flush=True)
+    for port in result.closed:
+        print('- ' + port.num + '/' + result.protocol + ' closed (' + (port.service or '') + ')',flush=True)
+    print('',flush=True)
+
+
+#### The Network Port Scan without curses: prints the ports of every host, every scan period
+def CliInformer(nemo):
+    scanner = nemo.network_scanner
+    stop = nemo.network_status.stopped
+    while not stop.is_set():
+        hosts, new_hosts, gone = Engine.Discover(nemo)
+        for index, host in enumerate(hosts):
+            if stop.is_set():
+                return
+            scanner.SetProgressContext('[host ' + str(index+1) + '/' + str(len(hosts)) + ']')
+            try:
+                if not scanner.IsHostUp(host.ip,progress=False):
+                    continue
+                PrintPortResult(Engine.ScanPorts(nemo,host.ip))
+            finally:
+                scanner.SetProgressContext(None)
+        Engine.Wait(int(nemo.scan_period),stop)
+
+
+########## With curses ##########
+
+def ChooseNetwork(app,nemo):
+    import Views
+    while True:
+        choice = app.Run(Views.NetworkPicker(LocalNetworks.AvailableNetworks()))
+        if choice is None:
+            return False
+        if choice == 'manual':
+            choice = app.Run(Views.InputView('Network','Network or host to scan, e.g. 192.168.1.0/24 or 10.0.0.5:',
+                                             validate=Views.ValidNetwork))
+            if choice is None:
+                continue
+        nemo.SetSetting('network',choice)
+        return True
+
+
+def MainMenu(app,nemo):
+    import Ui
+    import Views
+    import informer
+    import analyzer
+    items = [
+        Ui.MenuItem('Informer','informer','Monitors that keep scanning and show what changes: hosts that join '
+                    'or leave the network, ports that open or close (with email alerts), and the status '
+                    'or ports of a single host.'),
+        Ui.MenuItem('Analyzer','analyzer','Looks at one host in depth, once: open ports and services, '
+                    'software versions, operating system, UDP ports.'),
+        Ui.MenuItem('Options','options','Scan settings of this session: port scan type, which ports, '
+                    'scan period, mail alerts, network.'),
+        Ui.MenuItem('Change Network','network','Choose another network to scan, from the interfaces and the '
+                    'routes of this machine, or type one.'),
+        Ui.MenuItem('Exit','exit','Quit NeMo.'),
+    ]
+    menu = Ui.MenuView('',items,'MAIN MENU',logo=True,side_info=lambda: Ui.SessionInfo(nemo),back_label='quit')
+    while True:
+        choice = app.Run(menu)
+        if choice == 'informer':
+            informer.Informer(app,nemo)
+        elif choice == 'analyzer':
+            analyzer.Analyzer(app,nemo)
+        elif choice == 'options':
+            app.Run(Views.OptionsView(nemo,ValidateSetting))
+        elif choice == 'network':
+            ChooseNetwork(app,nemo)
+        elif choice == 'exit':
+            return
+        elif choice is None and app.Run(Ui.ConfirmView('Exit','Quit NeMo?')):
+            return
+
+
+def RunTui(screen,nemo):
+    import Ui
+    import Views
+    app = Ui.App(screen,nemo)
+    if not Engine.NmapAvailable(nemo.network_scanner.nmap_bin):
+        app.Run(Views.MessageView('nmap not found',['NeMo uses nmap for all its scans, but it is not installed '
+                                  'or not in the PATH.','Install it (e.g. sudo apt install nmap) and start NeMo again.'],'amber'))
+        return
+    if not ChooseNetwork(app,nemo):
+        return
+    MainMenu(app,nemo)
+
 
 def StartNemo(nemo):
     mode = nemo.mode
-
-    pricli = None
-    network = ''
-    if mode[0] == nemo.INFORMER:
-        network = mode[1]
-        nemo.SetSetting('network',network)
-    else:
-        pricli = Pricli()
-        nemo.SetPricli(pricli)
-        network = getNetInfo(pricli,nemo.proman)
-
-        if 'Exit' in network:
-            Exit(pricli)
-            return
-        # nemo.SetNetwork(network)
-        nemo.SetSetting('network',network)
-        nemo.SetSetting('netmask',network.split('/')[1])
-        # nemo.SetSetting('dns_server',network[0:-4]+)
-        nemo.AddSettings(CreateSettings(nemo,pricli=pricli))
-
-    network_status = NetworkStatus(network,None)
+    network_status = NetworkStatus(mode[1],None)
     network_scanner = NetworkScanner(network_status,proman=nemo.proman)
     network_scanner.SetOptions(nemo.nmap_options)
     nemo.SetNetworkStatus(network_status)
     nemo.SetNetworkScanner(network_scanner)
-    # theme = Theme(pricli)
-    # theme.CreateWalls()
 
     if mode[0] == nemo.INFORMER:
-        PortScan(nemo)
-    else:
-        MainMenu(nemo)
+        nemo.SetSetting('network',mode[1])
+        network_scanner.SetProgressCallback(ShowCliProgress)
+        try:
+            CliInformer(nemo)
+        except KeyboardInterrupt:
+            network_status.stopped.set()
+            nemo.proman.KillProcesses()
+            ShowCliProgress(None)
+        return
 
-
-    
-    # Analyzer(pricli)
+    #### the screens read the progress of the scans from nemo.progress_state
+    network_scanner.SetProgressCallback(lambda state: setattr(nemo,'progress_state',state))
+    os.environ.setdefault('ESCDELAY','25')
+    try:
+        curses.wrapper(RunTui,nemo)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        #### do not leave nmap running
+        network_status.stopped.set()
+        nemo.proman.KillProcesses()
 
 
 if __name__ == "__main__":
@@ -838,8 +499,4 @@ if __name__ == "__main__":
     proman = ProMan()
     nemo = Nemo(mode)
     nemo.SetProMan(proman)
-    # network_status = None
-
     StartNemo(nemo)
-    # sys.exit()
-

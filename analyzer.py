@@ -1,183 +1,103 @@
-# from Nemo import OsDetectionResults, PortScanResults
-import Nemo
-from Pricli import ControlPanel, InfoWindow, Message
+## The Analyzer mode: scans one host in depth, once.
+
 import time
 
-def Analyzer(nemo):
-    pricli = nemo.pricli
-    network_status = nemo.network_status
-    network_scanner = nemo.network_scanner
-    stopped = False
-    control_panel = None
+import Engine
+import Ui
+import Views
+from Ui import MenuItem, MenuView
 
-    while True:
-        if stopped:
-            break
-        # UpdateHosts(network_status,pricli,locking=False)
-        # network_status.Update()
+SERVICE_SCAN = 1
+VERSION_SCAN = 2
+OS_DETECTION = 3
+OS_AND_SERVICES = 4
+UDP_SCAN = 5
 
-        # lock.acquire()
-        pricli.Printlnr("Searching for hosts...")
-        network_scanner.NetworkDiscovery(nemo.network)
-        network_status.Update()
+NAMES = {
+    SERVICE_SCAN: 'Service Scan',
+    VERSION_SCAN: 'Version Scan',
+    OS_DETECTION: 'OS Detection',
+    OS_AND_SERVICES: 'OS + Services',
+    UDP_SCAN: 'UDP Scan',
+}
+NEEDS_ROOT = (OS_DETECTION,OS_AND_SERVICES,UDP_SCAN)
 
-        # pricli.Clear()
-        # pricli.Init()
-        # pricli.Refresh()
 
-        hosts = []
-        for host in network_status.hosts:
-            if host.hostname != '':
-                hosts.append(host.ip + '('+host.hostname+')')
-            else:
-                hosts.append(host.ip)
-        hosts.append("Exit")
+def Actions():
+    root_style = 'badge_ok' if Engine.IsRoot() else 'badge_warn'
+    return [
+        MenuItem('Service Port Scan',SERVICE_SCAN,'Finds the open TCP ports of the host and the service '
+                 'behind each one. Uses the ports setting of the session (Options).'),
+        MenuItem('Service Version Port Scan',VERSION_SCAN,'Like the service scan, and also finds the '
+                 'software and version of every service (nmap -sV). Slower.'),
+        MenuItem('OS Detection',OS_DETECTION,'Finds the MAC address, the device type and the operating '
+                 'system of the host (nmap -O). Needs root.','ROOT',root_style),
+        MenuItem('OS Detection/Service Scan',OS_AND_SERVICES,'OS detection, then a service port scan, '
+                 'shown side by side. Needs root.','ROOT',root_style),
+        MenuItem('UDP Scan',UDP_SCAN,'Finds the open UDP ports (nmap -sU). Needs root, and is slow: '
+                 'closed UDP ports often do not answer.','ROOT',root_style),
+        MenuItem('Back',None,'Back to the list of hosts.'),
+    ]
 
-        # pricli.lock.acquire()
-        analyzing = True
-        while analyzing:
-            host_index = pricli.menu.Menu('Select host to analyze.',hosts)
-            if host_index == len(hosts):
-                # pricli.lock.release()
-                # lock.release()
+
+def Analyzer(app,nemo):
+    with app.Section('Analyzer'):
+        while True:
+            stopped, result = app.RunTask('Analyzer','Searching for hosts on ' + str(nemo.network),Engine.Discover,nemo)
+            if stopped or result is None:
                 return
-            host_selected = True
-            restart_selected = False
-            action = None
-            while host_selected:
-                host_ip = network_status.hosts[host_index-1].ip
-                hostname = network_status.hosts[host_index-1].hostname
-                if not restart_selected:
-                    actions = ['Service Port Scan','Service Version Port Scan','OS Detection','OS Detection/Service Scan','UDP Scan','Exit']
-                    action = pricli.menu.Menu('Select an action on host: '+host_ip,actions)
-
-                #### Port-Service Scanning with option for version scan ####
-                if action == 1 or action == 2:
-                    title = ['Service info for: ',host_ip]
-                    title_colors = [pricli.normal_color,pricli.BLUE]
-
-                    if hostname != '':
-                        title += [' (',hostname,')']
-                        title_colors += [pricli.normal_color,pricli.RED,pricli.normal_color]
-
-                    control_panel = ControlPanel(pricli,None,title,title_colors)
-                    control_panel.Draw()
-
-                    nemo.SetScanType(int(action))
-
-                    message = Message(pricli,'Init')
-                    message.setControlPanel(control_panel)
-                    if nemo.scan_type == 1:
-                        message.setMessage('Running service scan...')
-                    else:
-                        message.setMessage('Running service scan (version)...')
-                    message.Show()
-
-                    lines,colors = Nemo.PortScanResults(host_ip,nemo)
-                       
-                    info_window = InfoWindow(pricli,["PORT INFO"],lines,colors)
-                    control_panel.InsertWindow(info_window)
-                    control_panel.Draw()
-                
-                #### OS detection ####
-                elif action == 3:
-                    title = ['OS info for: ',host_ip]
-                    title_colors = [pricli.normal_color,pricli.BLUE]
-
-                    if hostname != '':
-                        title += [' (',hostname,')']
-                        title_colors += [pricli.normal_color,pricli.RED,pricli.normal_color]
-
-                    control_panel = ControlPanel(pricli,None,title,title_colors)
-                    control_panel.Draw()
-                    message = Message(pricli,'Running OS Detection...')
-                    message.setControlPanel(control_panel)
-                    message.Show()
-                    lines,colors = Nemo.OsDetectionResults(host_ip,nemo)
-                    info_window = InfoWindow(pricli,["OS INFO"],lines,colors,id=1)
-                    control_panel.InsertWindow(info_window)
-                    control_panel.Draw()
-
-                #### BOTH OS detection and Port Scan ####
-                elif action == 4:
-                    nemo.SetScanType(1)
-                    title = ['OS and Service info for: ',host_ip]
-                    title_colors = [pricli.normal_color,pricli.BLUE]
-
-                    if hostname != '':
-                        title += [' (',hostname,')']
-                        title_colors += [pricli.normal_color,pricli.RED,pricli.normal_color]
-
-                    control_panel = ControlPanel(pricli,None,title,title_colors)
-                    control_panel.Draw()
-                    
-                    message = Message(pricli,'Running OS Detection...')
-                    message.setControlPanel(control_panel)
-                    message.Show()
-                    os_lines, os_colors = Nemo.OsDetectionResults(host_ip,nemo)
-                    if nemo.scan_type == 1:
-                        message.setMessage('Running service scan...')
-                    else:
-                        message.setMessage('Running service scan (version)...')
-                    message.Show()
-                    port_lines, port_colors = Nemo.PortScanResults(host_ip,nemo)
-
-                    os_info_window = InfoWindow(pricli,['OS INFO'],os_lines,os_colors,id=1)
-                    port_info_window = InfoWindow(pricli,['Port/Services Info'],port_lines,port_colors)
-                    control_panel.InsertWindow(os_info_window)
-                    control_panel.InsertWindow(port_info_window)
-                    control_panel.Draw()
-                
-                #### UDP Scan ####
-                elif action == 5:
-                    title = ['UDP info for: ',host_ip]
-                    title_colors = [pricli.normal_color,pricli.BLUE]
-
-                    if hostname != '':
-                        title += [' (',hostname,')']
-                        title_colors += [pricli.normal_color,pricli.RED,pricli.normal_color]
-
-                    control_panel = ControlPanel(pricli,None,title,title_colors)
-                    control_panel.Draw()
-
-                    port_lines, port_colors = Nemo.PortScanResults(host_ip,nemo,proto=2)
-
-                    port_info_window = InfoWindow(pricli,['Port/Services Info'],port_lines,port_colors)
-                    control_panel.InsertWindow(port_info_window)
-                    control_panel.Draw()
-
-
-
-                elif action == len(actions): # Exit
-                    host_selected = False
+            hosts = result[0]
+            while True:
+                host = app.Run(Views.HostPicker('Hosts',hosts))
+                if host is None:
+                    return
+                if host == 'rescan':
                     break
-                
-
-                #### This is where i read for your key strokes ####
-                while(1):
-                    input = pricli.Input()
-                    if input == ord('n'):
-                        control_panel.ToggleWindow()
-                    if input == ord('w'):
-                        if(control_panel.info_windows[control_panel.current_info_window].ScrollUp()):
-                            control_panel.Draw()
-                    if input == ord('s'):
-                        if(control_panel.info_windows[control_panel.current_info_window].ScrollDown()):
-                            control_panel.Draw()
-                    if input == ord('x'):
-                        if control_panel.info_windows[control_panel.current_info_window].id == 0:
-                            control_panel.StartAction()
-                    if input == ord('r'):
-                        restart_selected = True
-                        break
-
-                    if input == ord('q'):
-                        restart_selected = False
-                        break
-
-                pricli.ClearPages()
+                AnalyzeHost(app,nemo,host)
 
 
-        # lock.release()
-        # pricli.lock.release()
+def AnalyzeHost(app,nemo,host):
+    info = lambda: [('address',host.ip,'cyan'),('hostname',host.hostname or '-','text'),
+                    ('mac',Views.HostMac(host)[0],Views.HostMac(host)[1]),('vendor',Views.HostVendor(host)[0],Views.HostVendor(host)[1]),
+                    ('privileges','root' if Engine.IsRoot() else 'user','green' if Engine.IsRoot() else 'amber')]
+    menu = MenuView(host.ip,Actions(),'ANALYZE ' + host.ip,side_info=info,side_title='HOST')
+    while True:
+        action = app.Run(menu)
+        if action is None:
+            return
+        while RunAction(app,nemo,host,action) == 'again':
+            pass
 
+
+#### Runs a scan of the Analyzer and shows its results.
+#### Returns 'again' to run it again, or 'back'.
+def RunAction(app,nemo,host,action):
+    def Work():
+        port_result = os_result = None
+        if action in (OS_DETECTION,OS_AND_SERVICES):
+            os_result = Engine.DetectOs(nemo,host.ip)
+            if nemo.network_status.stopped.is_set():
+                return None
+        if action in (SERVICE_SCAN,VERSION_SCAN,OS_AND_SERVICES):
+            port_result = Engine.ScanPorts(nemo,host.ip,scan_type=VERSION_SCAN if action == VERSION_SCAN else SERVICE_SCAN)
+        elif action == UDP_SCAN:
+            port_result = Engine.ScanPorts(nemo,host.ip,'udp')
+        return port_result, os_result
+
+    messages = {
+        SERVICE_SCAN: 'Scanning the TCP ports of ',
+        VERSION_SCAN: 'Scanning the TCP ports and service versions of ',
+        OS_DETECTION: 'Detecting the operating system of ',
+        OS_AND_SERVICES: 'Detecting the operating system, then scanning the ports of ',
+        UDP_SCAN: 'Scanning the UDP ports of ',
+    }
+    started = time.time()
+    stopped, result = app.RunTask(NAMES[action],messages[action] + Views.HostLabel(host.ip,host.hostname),Work)
+    if stopped or result is None:
+        return 'back'
+    port_result, os_result = result
+    notice = None
+    if action in NEEDS_ROOT and not Engine.IsRoot():
+        notice = 'This scan needs root privileges, so its results are probably empty. Run NeMo with sudo.'
+    view = Views.AnalyzerResultView(nemo,host,NAMES[action],port_result,os_result,notice,time.time()-started)
+    return app.Run(view)

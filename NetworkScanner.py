@@ -3,6 +3,9 @@ import time
 from Host import Host, Port
 from SString import FindSubstr
 import xml.etree.ElementTree as ET
+import re
+import threading
+from Progress import ScanProgress
 
 ## This is an Nmap wrapper (hellooo)
 
@@ -136,128 +139,49 @@ class NmapParser:
         
         return ports,protocol
     
+    #### Returns a dict with the mac address and its vendor, the device type, the OS
+    #### families/vendors/generations found ('running') and the best OS matches ('details',
+    #### with nmap's accuracy). None if nothing was found (host down, another network, no root...).
     def ParseOsScan(self,res):
         self.result_text = res
         if self.network_status.stopped.is_set():
-            return
-        os_info = []
-        
+            return None
+
         nmap_xml_root = ParseXml(self.result_text)
         if nmap_xml_root is None:
             return None
-        
-        mac = ''
-        mac_type = ''
-        mac_not_found = True
-        for mac_info in nmap_xml_root.iter('address'):
-            if mac_info.attrib['addrtype'] == 'mac' and mac_not_found:
-                mac_not_found = False
-                mac = mac_info.attrib['addr']
-                if 'vendor' in mac_info.attrib.keys():
-                    mac_type = mac_info.attrib['vendor']
-                os_info.append(mac)
-                # os_info.append(mac_type)
 
-        osfamily = ''
-        osgen = ''
-        dev_type = ''
-        extra_vendor = ''
-        # cpe = ''
-        found_keywords = []
+        info = {'mac':'','vendor':'','device':'','running':'','details':[]}
+        for address in nmap_xml_root.iter('address'):
+            if address.attrib.get('addrtype') == 'mac':
+                info['mac'] = address.attrib.get('addr','')
+                info['vendor'] = address.attrib.get('vendor','')
+                break
+
+        device_types = []
+        keywords = []
         for osclass in nmap_xml_root.iter('osclass'):
-            if 'type' in osclass.attrib.keys():
-                dev_type = osclass.attrib['type']
-            if 'vendor' in osclass.attrib.keys():
-                # if extra_vendor == '':
-                #     extra_vendor = osclass.attrib['vendor']
-                # else:
-                #     extra_vendor = '|' + osclass.attrib['vendor']
-                extra_vendor = osclass.attrib['vendor']
-                if extra_vendor not in found_keywords:
-                    found_keywords.append(extra_vendor)
-            if 'osfamily' in osclass.attrib.keys():
-                # if osfamily == '':
-                #     osfamily = osclass.attrib['osfamily']
-                # else:
-                #     osfamily += '|' + osclass.attrib['osfamily']
-                osfamily = osclass.attrib['osfamily']
-                if osfamily not in found_keywords:
-                    found_keywords.append(osfamily)
+            device_type = osclass.attrib.get('type','')
+            if device_type and device_type not in device_types:
+                device_types.append(device_type)
+            for attribute in ['vendor','osfamily','osgen']:
+                value = osclass.attrib.get(attribute,'')
+                if value and value not in keywords:
+                    keywords.append(value)
+        info['device'] = ', '.join(device_types)
+        info['running'] = ' | '.join(keywords)
 
-            if 'osgen' in osclass.attrib.keys():
-                # osgen += osclass.attrib['osgen'] + '|'
-                osgen = osclass.attrib['osgen']
-                if osgen not in found_keywords:
-                    found_keywords.append(osgen)
-
-            # found_cpes = []
-            # cpes_num = 0
-            # for cpeinfo in osclass.iter('cpe'):
-            #     if cpeinfo.text not in found_cpes:
-            #         cpe += cpeinfo.text + '|'
-            #         cpes_num += 1
-            #         if cpes_num > 2:
-            #             break
-        
-        
-
-        
-        if osgen != '':
-            osgen = osgen[0:len(osgen) - 1]
-        
-        # running = osfamily + ' ' + osgen
-        # if extra_vendor != '' and extra_vendor != osfamily:
-        #     running +=  ' ' +extra_vendor
-        running = ''
-        for keywords in found_keywords:
-            running += keywords + '|'
-
-        if mac_type.strip() != '' or dev_type.strip() != '': 
-            os_info.append(mac_type+' '+dev_type)
-        if running.strip() != '':
-            os_info.append(running)
-        # if cpe.strip() != '':
-        #     os_info.append(cpe)
-        # if cpe.strip() == '' and len(os_info) > 1:
-        #     os_info.append('No cpe info')
-
-        os_details = ''
-        os_matches_found = 0
-        for osinfo in nmap_xml_root.iter('osmatch'):
-            os_details += osinfo.attrib['name'] + '|'
-            os_matches_found += 1
-            if os_matches_found > 2:
-                os_details += ' ....'
+        for osmatch in nmap_xml_root.iter('osmatch'):
+            name = osmatch.attrib.get('name','')
+            accuracy = osmatch.attrib.get('accuracy')
+            info['details'].append(name + (' ('+accuracy+'%)' if accuracy else ''))
+            if len(info['details']) >= 3:
                 break
 
-        if os_details.strip() != '': 
-            os_info.append(os_details[0:len(os_details)-1])
-
-        # if 'Running' in res:
-        #     mac_info.append(FindSubstr(res,'MAC Address:'))
-        #     mac_info.append(FindSubstr(res,'Device type:'))
-        #     mac_info.append(FindSubstr(res,'Running:'))
-        #     mac_info.append(FindSubstr(res,'OS CPE:'))
-        #     mac_info.append(FindSubstr(res,'OS details:'))
-
-        # elif 'No exact' in res or 'Too many' in res in res:
-        #     mac_info.append(FindSubstr(res,'MAC Address'))
-
-        # elif 'unreliable' in res:
-        #     return None
-        # print(os_info)
-        # time.sleep(5)
-
-        #### check if all values are empty. This probably means that host is offline or in another network ####
-        empty = True
-        for el in os_info:
-            if el.strip() != '':
-                empty = False
-                break
-        if empty:
+        #### nothing found: the host is probably offline or in another network
+        if not any([info['mac'],info['vendor'],info['device'],info['running'],info['details']]):
             return None
-        
-        return os_info
+        return info
     
     # def ParseUdpScan(self,res):
     #     self.result_text = res
@@ -270,6 +194,12 @@ class NmapParser:
 
 
 
+#### nmap writes a <taskprogress .../> element in its xml output every time the
+#### --stats-every interval passes. Each attribute is matched on its own, so their order does not matter.
+TASK_RE = re.compile(r'<taskprogress\b[^>]*\btask="([^"]*)"')
+PERCENT_RE = re.compile(r'<taskprogress\b[^>]*\bpercent="([0-9.]+)"')
+REMAINING_RE = re.compile(r'<taskprogress\b[^>]*\bremaining="([0-9]+)"')
+
 class NetworkScanner:
     def __init__(self,network_status,bin='nmap',proman=None):
         self.nmap_bin = bin
@@ -279,11 +209,79 @@ class NetworkScanner:
         self.network_status = network_status
         self.parser = NmapParser(self.network_status)
         self.nmap_options = []
+        #### called as progress_callback(state) while a scan runs, where state is the
+        #### dict returned by Progress.ScanProgress.Snapshot(): every time nmap reports its
+        #### progress and every progress_tick seconds in between (to animate it).
+        #### It is called with None when the scan ends.
+        self.progress_callback = None
+        self.progress_context = None
+        self.progress_interval = '1s'
+        self.progress_tick = 0.1
     
     def SetOptions(self,options):
         self.nmap_options = options
+
+    def SetProgressCallback(self,callback):
+        self.progress_callback = callback
+
+    #### Extra text about the scan, e.g. which host of the network is scanned
+    def SetProgressContext(self,context):
+        self.progress_context = context
+
+    #### Runs an nmap command and returns its xml output.
+    #### label describes the scan and kind is one of Progress.PHASES (how the progress is estimated).
+    def RunScan(self,cmd,label,kind,progress=True):
+        callback = self.progress_callback
+        if callback is None or not progress:
+            return self.proman.RunProcessWait(cmd)
+
+        cmd = cmd + ['--stats-every',self.progress_interval]
+        scan_progress = ScanProgress(label,kind,self.progress_context)
+        #### the reports (output reader) and the animation (ticker) come from two threads
+        lock = threading.Lock()
+        done = threading.Event()
+
+        def show():
+            with lock:
+                if done.is_set():
+                    return
+                try:
+                    callback(scan_progress.Snapshot())
+                except Exception:
+                    #### a display problem must not break the scan
+                    pass
+
+        def on_line(line):
+            if '<taskprogress' not in line:
+                return
+            task = TASK_RE.search(line)
+            percent = PERCENT_RE.search(line)
+            remaining = REMAINING_RE.search(line)
+            with lock:
+                scan_progress.Report(task.group(1) if task else '',
+                                     float(percent.group(1)) if percent else None,
+                                     int(remaining.group(1)) if remaining else None)
+            show()
+
+        def tick():
+            while not done.wait(self.progress_tick):
+                show()
+
+        show()
+        ticker = threading.Thread(target=tick,daemon=True)
+        ticker.start()
+        try:
+            return self.proman.RunProcessWait(cmd,line_callback=on_line)
+        finally:
+            with lock:
+                done.set()
+            ticker.join()
+            try:
+                callback(None)
+            except Exception:
+                pass
     
-    def IsHostUp(self,ip):
+    def IsHostUp(self,ip,progress=True):
         cmd = []
         cmd.append(self.nmap_bin)
         cmd.append('-sP')
@@ -291,7 +289,7 @@ class NetworkScanner:
         cmd.append('-oX')
         cmd.append('-')
 
-        return self.parser.ParseHostUp(self.proman.RunProcessWait(cmd))
+        return self.parser.ParseHostUp(self.RunScan(cmd,'Checking if '+ip+' is up','hostup',progress))
    
     def NetworkDiscovery(self,network):
         cmd = []
@@ -302,8 +300,7 @@ class NetworkScanner:
         cmd.append('-')
 
         ## ececute the command and pass it to the parser
-        self.parser.ParsePingScan(self.proman.RunProcessWait(cmd))
-        # self.parser.ParsePingScan(self.proman.RunProcessWait(cmd))
+        self.parser.ParsePingScan(self.RunScan(cmd,'Searching for hosts on '+str(network),'discovery'))
     
     def ServiceScan(self,ip,scan_type=1):
         cmd=[]
@@ -317,8 +314,11 @@ class NetworkScanner:
         cmd.append('-oX')
         cmd.append('-')
         
-
-        return self.parser.ParseServiceScan(self.proman.RunProcessWait(cmd),scan_type=scan_type)
+        if str(scan_type) == str(2):
+            label, kind = 'Version scan of '+ip, 'version'
+        else:
+            label, kind = 'Port scan of '+ip, 'ports'
+        return self.parser.ParseServiceScan(self.RunScan(cmd,label,kind),scan_type=scan_type)
     
     def OsScan(self,ip):
             
@@ -330,8 +330,7 @@ class NetworkScanner:
         cmd.append('-oX')
         cmd.append('-')
 
-        # return self.proman.RunProcessWait(cmd)
-        return self.parser.ParseOsScan(self.proman.RunProcessWait(cmd))
+        return self.parser.ParseOsScan(self.RunScan(cmd,'OS detection on '+ip,'os'))
     
     def UdpScan(self,ip,scan_type=0):
         
@@ -343,4 +342,4 @@ class NetworkScanner:
         cmd.append('-oX')
         cmd.append('-')
 
-        return self.parser.ParseServiceScan(self.proman.RunProcessWait(cmd),scan_type=scan_type)
+        return self.parser.ParseServiceScan(self.RunScan(cmd,'UDP scan of '+ip,'udp'),scan_type=scan_type)

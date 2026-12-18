@@ -83,8 +83,11 @@ class Host(object):
     
     #### Compares the ports found by the last scan with the ones saved from the previous scan.
     #### proto can be 'tcp' or 'udp' to check only that protocol. By default both are checked.
+    #### Returns {proto: (opened_ports, closed_ports)} for every protocol that could be compared
+    #### (a protocol is missing when there was no previous scan to compare with).
     def CheckChanges(self,send_mail_flag,proto=None):
         protocols = ['tcp','udp'] if proto is None else [proto]
+        changes = dict()
 
         for proto in protocols:
             if proto == 'tcp':
@@ -105,6 +108,7 @@ class Host(object):
             opened_ports = [p for p in new_ports if p.num not in old_port_nums]
             #### CHECK FOR PORTS THAT ARE CLOSED (previously opened)
             closed_ports = [p for p in old_ports if p.num not in new_port_nums]
+            changes[proto] = (opened_ports,closed_ports)
 
             for op in opened_ports:
                 message = "New "+proto +" port opened: " + op.num +' on host '+self.ip +'('+self.hostname+')\nService: '+(op.service or '') +'\nVersion: '+(op.version or '')
@@ -115,6 +119,8 @@ class Host(object):
                 message = proto+" Port closed: " + cp.num +' on host '+self.ip +'('+self.hostname+')\nService: '+(cp.service or '') +'\nVersion: '+(cp.version or '')
                 if send_mail_flag:
                     SendMail('CLOSED PORT ALERT',message)
+
+        return changes
     
     def NotifyUp(self):
         message = 'Host '+self.ip +' ('+self.hostname+') with mac: '+self.mac+' is UP'
